@@ -11,6 +11,7 @@ permissions: {}
 
 jobs:
   promote:
+    if: github.repository == 'opendatahub-io/ai-gateway-payload-processing'
     name: Promote stable to rhoai
     runs-on: ubuntu-latest
     permissions:
