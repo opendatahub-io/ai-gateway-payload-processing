@@ -12,6 +12,7 @@ permissions: {}
 
 jobs:
   promote:
+    if: github.repository == 'opendatahub-io/ai-gateway-payload-processing'
     name: Promote main to stable
     runs-on: ubuntu-latest
     permissions:
