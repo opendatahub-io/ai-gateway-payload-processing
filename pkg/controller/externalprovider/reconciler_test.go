@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -460,6 +461,54 @@ func TestReconcile_DeferWhenAIGCClaimsProvider(t *testing.T) {
 	}, 2*time.Second, 100*time.Millisecond, "IPP must not write status for a provider claimed by AIGC")
 }
 
+func TestReconcile_PreservesAdministratorManagedRuleAcrossAIGCHandoff(t *testing.T) {
+	ns := createTestNamespace(t)
+	createSecret(t, "key", ns)
+
+	provider := newExternalProvider("keep-rule", ns, "api.openai.com", "key")
+	key := client.ObjectKeyFromObject(provider)
+	require.NoError(t, k8sClient.Create(ctx, provider))
+	waitForPhase(t, provider.Name, ns, "Ready")
+
+	rule := getUnstructured(t, destinationRuleGVK, provider.Name, ns)
+	rule.SetAnnotations(map[string]string{managedAnnotation: "false"})
+	require.NoError(t, unstructured.SetNestedField(rule.Object, "provider-ca", "spec", "trafficPolicy", "tls", "credentialName"))
+	require.NoError(t, unstructured.SetNestedField(rule.Object, "trusted.example.com", "spec", "trafficPolicy", "tls", "sni"))
+	require.NoError(t, unstructured.SetNestedStringSlice(rule.Object, []string{"trusted.example.com"}, "spec", "trafficPolicy", "tls", "subjectAltNames"))
+	require.NoError(t, k8sClient.Update(ctx, rule))
+
+	addAIGCFinalizer(t, provider.Name, ns)
+	waitForNoService(t, provider.Name, ns)
+	waitForNoUnstructured(t, serviceEntryGVK, provider.Name, ns)
+	require.Never(t, func() bool {
+		current := &unstructured.Unstructured{}
+		current.SetGroupVersionKind(destinationRuleGVK)
+		return apierrors.IsNotFound(k8sClient.Get(ctx, key, current))
+	}, time.Second, 100*time.Millisecond, "IPP must keep the opted-out rule during the AIGC claim")
+
+	claimedRule := getUnstructured(t, destinationRuleGVK, provider.Name, ns)
+	require.Equal(t, rule.GetUID(), claimedRule.GetUID())
+	require.Equal(t, rule.GetResourceVersion(), claimedRule.GetResourceVersion())
+	require.Equal(t, rule.Object["spec"], claimedRule.Object["spec"])
+
+	// An endpoint change should reach the transport IPP manages when it resumes.
+	require.NoError(t, k8sClient.Get(ctx, key, provider))
+	provider.Spec.Endpoint = "new.example.com"
+	require.NoError(t, k8sClient.Update(ctx, provider))
+	provider.Status.Phase = "Pending"
+	require.NoError(t, k8sClient.Status().Update(ctx, provider))
+	removeAIGCFinalizer(t, provider.Name, ns)
+	waitForPhase(t, provider.Name, ns, "Ready")
+	svc := &corev1.Service{}
+	require.NoError(t, k8sClient.Get(ctx, key, svc))
+	require.Equal(t, "new.example.com", svc.Spec.ExternalName)
+
+	resumedRule := getUnstructured(t, destinationRuleGVK, provider.Name, ns)
+	require.Equal(t, rule.GetUID(), resumedRule.GetUID())
+	require.Equal(t, rule.GetResourceVersion(), resumedRule.GetResourceVersion())
+	require.Equal(t, rule.Object["spec"], resumedRule.Object["spec"])
+}
+
 func TestReconcile_DeferFromCreationWhenAIGCClaimPrecedes(t *testing.T) {
 	ns := createTestNamespace(t)
 	createSecret(t, "key", ns)
@@ -726,6 +775,41 @@ func TestReconcile_DeleteProvider(t *testing.T) {
 		err := k8sClient.Get(ctx, types.NamespacedName{Name: "to-delete", Namespace: ns}, &inferencev1alpha1.ExternalProvider{})
 		return apierrors.IsNotFound(err)
 	}, 10*time.Second, 100*time.Millisecond)
+}
+
+func TestApplyUnstructured_DestinationRuleManagement(t *testing.T) {
+	ns := createTestNamespace(t)
+	r := &Reconciler{Client: k8sClient}
+	for _, tc := range []struct {
+		name         string
+		annotation   string
+		wantOverride bool
+	}{
+		{name: "opted-out", annotation: "false", wantOverride: true},
+		{name: "unannotated"},
+		{name: "explicitly-managed", annotation: "true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			desired := buildDestinationRule("provider.example.com", tc.name, ns, true, nil)
+			existing := desired.DeepCopy()
+			if tc.annotation != "" {
+				existing.SetAnnotations(map[string]string{"opendatahub.io/managed": tc.annotation})
+			}
+			require.NoError(t, unstructured.SetNestedField(existing.Object, "provider-ca", "spec", "trafficPolicy", "tls", "credentialName"))
+			require.NoError(t, unstructured.SetNestedStringSlice(existing.Object, []string{"provider.example.com"}, "spec", "trafficPolicy", "tls", "subjectAltNames"))
+			require.NoError(t, k8sClient.Create(ctx, existing))
+
+			require.NoError(t, r.applyUnstructured(ctx, logr.Discard(), desired))
+			actual := getUnstructured(t, destinationRuleGVK, tc.name, ns)
+			if tc.wantOverride {
+				assert.Equal(t, existing.GetResourceVersion(), actual.GetResourceVersion())
+				assert.Equal(t, existing.Object["spec"], actual.Object["spec"])
+				assert.Equal(t, tc.annotation, actual.GetAnnotations()["opendatahub.io/managed"])
+				return
+			}
+			assert.Equal(t, desired.Object["spec"], actual.Object["spec"])
+		})
+	}
 }
 
 func TestReconcile_Idempotency(t *testing.T) {
