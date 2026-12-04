@@ -41,3 +41,27 @@ To fix an existing unlabeled Secret:
 ```bash
 kubectl label secret <name> -n <namespace> inference.llm-d.ai/ipp-managed=true
 ```
+
+## Administrator-managed TLS policy
+
+With the legacy IPP controller, an administrator can set
+`opendatahub.io/managed: "false"` on an existing provider
+`DestinationRule` to maintain its TLS policy. Set the trusted CA and the
+expected certificate identity for the provider, then verify that the
+gateway uses that policy.
+
+While the annotation is set, IPP skips updates to the entire rule, including
+`spec.host`. If the provider endpoint changes, update the rule's host and any
+affected TLS settings yourself. IPP also keeps the rule when the AI Gateway
+Controller (AIGC) claims the provider, so it is still there if IPP resumes.
+Check the effective gateway policy during the handoff. The rule keeps its
+existing owner reference and is still eligible for garbage collection if the
+owning provider is deleted.
+
+Keep the annotation while the provider depends on the custom TLS settings.
+Before removing it, save the custom policy and confirm that the generated
+policy meets the provider's trust requirements. If IPP serves the provider,
+removing the annotation lets IPP replace the rule's entire `spec` on the next
+reconciliation, removing custom TLS settings such as `credentialName`, `sni`,
+and `subjectAltNames`. During an AIGC claim, removing the annotation makes an
+IPP-labelled rule eligible for handoff cleanup.
