@@ -222,21 +222,21 @@ func (r *Reconciler) reconcileResources(ctx context.Context, logger logr.Logger,
 	if err := controllerutil.SetControllerReference(provider, svc, r.Scheme); err != nil {
 		return fmt.Errorf("failed to set owner on Service: %w", err)
 	}
-	if err := r.applyService(ctx, logger, svc); err != nil {
+	if err := r.applyService(ctx, logger, provider.UID, svc); err != nil {
 		return fmt.Errorf("failed to apply Service: %w", err)
 	}
 
 	// 2. ServiceEntry
 	se := buildServiceEntry(endpoint, name, ns, conn.Port, conn.TLSEnabled, labels)
 	setUnstructuredOwner(provider, se)
-	if err := r.applyUnstructured(ctx, logger, se); err != nil {
+	if err := r.applyUnstructured(ctx, logger, provider.UID, se); err != nil {
 		return fmt.Errorf("failed to apply ServiceEntry: %w", err)
 	}
 
 	// 3. DestinationRule (TLS origination when TLS is enabled)
 	dr := buildDestinationRule(endpoint, name, ns, conn.TLSEnabled, labels)
 	setUnstructuredOwner(provider, dr)
-	if err := r.applyUnstructured(ctx, logger, dr); err != nil {
+	if err := r.applyUnstructured(ctx, logger, provider.UID, dr); err != nil {
 		return fmt.Errorf("failed to apply DestinationRule: %w", err)
 	}
 
@@ -250,10 +250,23 @@ func (r *Reconciler) reconcileResources(ctx context.Context, logger logr.Logger,
 	return nil
 }
 
+// IPP can repair a missing controller reference on its labelled transport,
+// but a different controller UID also protects a previous provider's resources.
+func checkTransportOwnership(obj client.Object, providerUID types.UID) error {
+	if obj.GetLabels()[ctrlcommon.LabelManagedBy] != managedByValue {
+		return fmt.Errorf("%s lacks the required label %s=%s", client.ObjectKeyFromObject(obj), ctrlcommon.LabelManagedBy, managedByValue)
+	}
+	if owner := metav1.GetControllerOf(obj); owner != nil && owner.UID != providerUID {
+		return fmt.Errorf("%s is controlled by %s %s (UID %s), expected ExternalProvider UID %s",
+			client.ObjectKeyFromObject(obj), owner.Kind, owner.Name, owner.UID, providerUID)
+	}
+	return nil
+}
+
 // transportDeletePreconditions constrains a transport delete to the object
 // observed by the preceding Get: if another controller replaces or relabels
 // the object in between, the API server rejects the delete (conflict) and
-// the next reconcile re-reads and re-checks the label instead of removing
+// the next reconcile re-reads and re-checks ownership instead of removing
 // an object IPP no longer owns.
 func transportDeletePreconditions(obj client.Object) *metav1.Preconditions {
 	uid := obj.GetUID()
@@ -261,17 +274,14 @@ func transportDeletePreconditions(obj client.Object) *metav1.Preconditions {
 	return &metav1.Preconditions{UID: &uid, ResourceVersion: &rv}
 }
 
-// cleanupTransport removes the Istio networking resources IPP created for
-// the provider. Objects IPP does not manage (no managed-by label) are left
-// alone, so a same-named object owned by another controller is never
-// collected by this handoff.
+// cleanupTransport removes only transport IPP manages for this provider.
 func (r *Reconciler) cleanupTransport(ctx context.Context, logger logr.Logger, provider *inferencev1alpha1.ExternalProvider) error {
 	name := provider.Name
 	ns := provider.Namespace
 
 	svc := &corev1.Service{}
 	if err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, svc); err == nil {
-		if svc.Labels[ctrlcommon.LabelManagedBy] == managedByValue {
+		if checkTransportOwnership(svc, provider.UID) == nil {
 			logger.Info("Removing IPP transport for provider claimed by AIGC", "service", name, "namespace", ns)
 			if err := r.Delete(ctx, svc, &client.DeleteOptions{Preconditions: transportDeletePreconditions(svc)}); err != nil && !apierrors.IsNotFound(err) {
 				return fmt.Errorf("failed to delete Service %s/%s: %w", ns, name, err)
@@ -285,7 +295,7 @@ func (r *Reconciler) cleanupTransport(ctx context.Context, logger logr.Logger, p
 		obj := &unstructured.Unstructured{}
 		obj.SetGroupVersionKind(gvk)
 		if err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, obj); err == nil {
-			if obj.GetLabels()[ctrlcommon.LabelManagedBy] == managedByValue {
+			if checkTransportOwnership(obj, provider.UID) == nil {
 				logger.Info("Removing IPP transport for provider claimed by AIGC", "kind", gvk.Kind, "name", name, "namespace", ns)
 				if err := r.Delete(ctx, obj, &client.DeleteOptions{Preconditions: transportDeletePreconditions(obj)}); err != nil && !apierrors.IsNotFound(err) {
 					return fmt.Errorf("failed to delete %s %s/%s: %w", gvk.Kind, ns, name, err)
@@ -342,7 +352,7 @@ func setUnstructuredOwner(owner *inferencev1alpha1.ExternalProvider, obj *unstru
 	})
 }
 
-func (r *Reconciler) applyService(ctx context.Context, logger logr.Logger, desired *corev1.Service) error {
+func (r *Reconciler) applyService(ctx context.Context, logger logr.Logger, providerUID types.UID, desired *corev1.Service) error {
 	existing := &corev1.Service{}
 	err := r.Get(ctx, types.NamespacedName{Name: desired.Name, Namespace: desired.Namespace}, existing)
 	if apierrors.IsNotFound(err) {
@@ -350,6 +360,9 @@ func (r *Reconciler) applyService(ctx context.Context, logger logr.Logger, desir
 		return r.Create(ctx, desired)
 	}
 	if err != nil {
+		return err
+	}
+	if err := checkTransportOwnership(existing, providerUID); err != nil {
 		return err
 	}
 	if !equality.Semantic.DeepEqual(existing.Spec, desired.Spec) ||
@@ -364,7 +377,7 @@ func (r *Reconciler) applyService(ctx context.Context, logger logr.Logger, desir
 	return nil
 }
 
-func (r *Reconciler) applyUnstructured(ctx context.Context, logger logr.Logger, desired *unstructured.Unstructured) error {
+func (r *Reconciler) applyUnstructured(ctx context.Context, logger logr.Logger, providerUID types.UID, desired *unstructured.Unstructured) error {
 	existing := &unstructured.Unstructured{}
 	existing.SetGroupVersionKind(desired.GroupVersionKind())
 	err := r.Get(ctx, types.NamespacedName{Name: desired.GetName(), Namespace: desired.GetNamespace()}, existing)
@@ -373,6 +386,9 @@ func (r *Reconciler) applyUnstructured(ctx context.Context, logger logr.Logger, 
 		return r.Create(ctx, desired)
 	}
 	if err != nil {
+		return err
+	}
+	if err := checkTransportOwnership(existing, providerUID); err != nil {
 		return err
 	}
 	if equality.Semantic.DeepEqual(existing.Object["spec"], desired.Object["spec"]) &&
