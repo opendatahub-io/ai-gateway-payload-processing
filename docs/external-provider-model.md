@@ -161,6 +161,15 @@ reference-shape suppression (status writes suppressed when only AGC-managed
 models reference the provider, while transport is still reconciled), which
 remains as a fallback for deployments where AIGC does not run.
 
+IPP uses the provider's name and namespace for its Service, ServiceEntry and
+DestinationRule. It updates or removes an existing resource only if it has
+the label `app.kubernetes.io/managed-by=ipp-external-provider-reconciler`
+and no other controller owns it. When IPP detects a name conflict during
+reconciliation, it leaves the resource unchanged and retries automatically.
+If IPP manages provider status, the `Ready` condition becomes `False` with
+reason `ReconcileFailed`. To keep the existing resource, choose a distinct
+name for the provider.
+
 ## ExternalModel
 
 An ExternalModel defines the client-facing model name and binds it to one or more

@@ -23,10 +23,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -214,6 +216,106 @@ func TestReconcile_CreatesResources(t *testing.T) {
 	assert.Equal(t, ctrlcommon.ConditionTypeReady, provider.Status.Conditions[0].Type)
 	assert.Equal(t, metav1.ConditionTrue, provider.Status.Conditions[0].Status)
 	assert.Equal(t, "Reconciled", provider.Status.Conditions[0].Reason)
+}
+
+func TestReconcile_RejectsForeignTransport(t *testing.T) {
+	const name = "backend"
+	previous := newExternalProvider(name, "", "old.example.com", "key")
+	previous.UID = "previous-uid"
+	rule := buildDestinationRule(previous.Spec.Endpoint, name, "", true, commonLabels(name))
+	setUnstructuredOwner(previous, rule)
+
+	for _, tc := range []struct {
+		kind     string
+		foreign  client.Object
+		conflict string
+	}{
+		{
+			kind: "Service",
+			foreign: &corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{Name: name},
+				Spec: corev1.ServiceSpec{
+					Selector: map[string]string{"app": "simulator"},
+					Ports:    []corev1.ServicePort{{Port: 8080}},
+				},
+			},
+			conflict: ctrlcommon.LabelManagedBy,
+		},
+		{
+			kind: "ServiceEntry",
+			foreign: buildServiceEntry("other.example.com", name, "", 443, true,
+				map[string]string{ctrlcommon.LabelManagedBy: "another-controller"}),
+			conflict: ctrlcommon.LabelManagedBy,
+		},
+		{kind: "DestinationRule", foreign: rule, conflict: string(previous.UID)},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			ns := createTestNamespace(t)
+			createSecret(t, "key", ns)
+			tc.foreign.SetNamespace(ns)
+			require.NoError(t, k8sClient.Create(ctx, tc.foreign))
+			key := client.ObjectKeyFromObject(tc.foreign)
+			provider := newExternalProvider(name, ns, "api.openai.com", "key")
+			require.NoError(t, k8sClient.Create(ctx, provider))
+
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				require.NoError(c, k8sClient.Get(ctx, key, provider))
+				assert.Equal(c, "Failed", provider.Status.Phase)
+				ready := meta.FindStatusCondition(provider.Status.Conditions, ctrlcommon.ConditionTypeReady)
+				require.NotNil(c, ready)
+				assert.Equal(c, metav1.ConditionFalse, ready.Status)
+				assert.Equal(c, "ReconcileFailed", ready.Reason)
+				assert.Contains(c, ready.Message, tc.kind)
+				assert.Contains(c, ready.Message, key.String())
+				assert.Contains(c, ready.Message, tc.conflict)
+			}, 10*time.Second, 100*time.Millisecond)
+
+			current := tc.foreign.DeepCopyObject().(client.Object)
+			require.NoError(t, k8sClient.Get(ctx, key, current))
+			assert.Equal(t, tc.foreign.GetResourceVersion(), current.GetResourceVersion())
+
+			// Foreign resources may not trigger an owner watch. The retry must recover.
+			require.NoError(t, k8sClient.Delete(ctx, tc.foreign))
+			waitForPhase(t, name, ns, "Ready")
+		})
+	}
+}
+
+func TestReconcile_RepairsMissingController(t *testing.T) {
+	ns := createTestNamespace(t)
+	createSecret(t, "key", ns)
+	provider := newExternalProvider("repair", ns, "api.openai.com", "key")
+	svc := buildService(provider.Spec.Endpoint, provider.Name, ns, 443, commonLabels(provider.Name))
+	require.NoError(t, k8sClient.Create(ctx, svc))
+	require.NoError(t, k8sClient.Create(ctx, provider))
+	waitForPhase(t, provider.Name, ns, "Ready")
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(provider), svc))
+	assert.True(t, metav1.IsControlledBy(svc, provider))
+}
+
+func TestCleanupTransport_SkipsOtherController(t *testing.T) {
+	ns := createTestNamespace(t)
+	const name = "claimed"
+	provider := newExternalProvider(name, ns, "api.openai.com", "key")
+	provider.UID = "current-uid"
+	previous := provider.DeepCopy()
+	previous.UID = "previous-uid"
+	svc := buildService(provider.Spec.Endpoint, name, ns, 443, commonLabels(name))
+	svc.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(previous, inferencev1alpha1.GroupVersion.WithKind("ExternalProvider"))}
+	rule := buildDestinationRule(provider.Spec.Endpoint, name, ns, true, commonLabels(name))
+	setUnstructuredOwner(previous, rule)
+	entry := buildServiceEntry(provider.Spec.Endpoint, name, ns, 443, true, commonLabels(name))
+	setUnstructuredOwner(provider, entry)
+	for _, obj := range []client.Object{svc, entry, rule} {
+		require.NoError(t, k8sClient.Create(ctx, obj))
+	}
+
+	r := &Reconciler{Client: k8sClient}
+	require.NoError(t, r.cleanupTransport(ctx, logr.Discard(), provider))
+	key := client.ObjectKeyFromObject(provider)
+	require.NoError(t, k8sClient.Get(ctx, key, svc))
+	require.NoError(t, k8sClient.Get(ctx, key, rule))
+	assert.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, key, entry)))
 }
 
 func TestReconcile_UpdateEndpoint(t *testing.T) {
