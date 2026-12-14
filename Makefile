@@ -129,10 +129,12 @@ E2E_JUNIT_REPORT ?= results_e2e_xunit.xml
 
 .PHONY: test-e2e
 test-e2e: ## Run E2E tests (requires cluster with Istio + BBR deployed).
+	@if [ -f bin/e2e.env ]; then set -a; . ./bin/e2e.env; set +a; fi; \
 	go test ./test/e2e/ -v -ginkgo.v -count=1 -timeout=25m
 
 .PHONY: test-e2e-junit
 test-e2e-junit: ## Run E2E tests with JUnit XML report output.
+	@if [ -f bin/e2e.env ]; then set -a; . ./bin/e2e.env; set +a; fi; \
 	go test ./test/e2e/ -v -ginkgo.v -count=1 -timeout=25m \
 		-ginkgo.junit-report=$(E2E_JUNIT_REPORT) \
 		$(if $(E2E_LABEL_FILTER),-ginkgo.label-filter="$(E2E_LABEL_FILTER)",)
@@ -140,6 +142,13 @@ test-e2e-junit: ## Run E2E tests with JUnit XML report output.
 .PHONY: test-e2e-setup
 test-e2e-setup: ## Set up Kind cluster with Istio and BBR for E2E testing.
 	./test/e2e/scripts/setup-kind.sh
+
+.PHONY: test-e2e-teardown
+test-e2e-teardown: ## Delete the E2E Kind cluster and simulator.
+	kind delete cluster --name $${KIND_CLUSTER_NAME:-ipp-e2e} || true
+	docker rm -f $${SIMULATOR_CONTAINER:-ipp-e2e-simulator} >/dev/null 2>&1 || true
+	rm -f ./bin/e2e.env
+	rm -rf ./bin/simulator-certs
 
 .PHONY: test-e2e-cross-cluster-setup
 test-e2e-cross-cluster-setup: ## Set up two Kind clusters for the cross-cluster routing E2E.

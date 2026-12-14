@@ -5,9 +5,6 @@ on:
     branches:
       - main
 
-env:
-  E2E_SIMULATOR_ENDPOINT: "3.147.232.199"
-
 jobs:
   check-changes:
     runs-on: ubuntu-latest
@@ -36,27 +33,9 @@ jobs:
               - 'deploy/**'
               - '.github/workflows/ci-e2e.yaml'
 
-  simulator-check:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    outputs:
-      reachable: ${{ steps.check.outputs.reachable }}
-    steps:
-      - name: Check simulator connectivity
-        id: check
-        run: |
-          if nc -z -w 5 ${{ env.E2E_SIMULATOR_ENDPOINT }} 443 2>/dev/null; then
-            echo "Simulator is reachable"
-            echo "reachable=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Simulator is NOT reachable - E2E tests will be skipped"
-            echo "reachable=false" >> "$GITHUB_OUTPUT"
-          fi
-
   e2e:
-    needs: [check-changes, simulator-check]
-    if: ${{ needs.check-changes.outputs.src == 'true' && needs.simulator-check.outputs.reachable == 'true' }}
+    needs: [check-changes]
+    if: ${{ needs.check-changes.outputs.src == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
