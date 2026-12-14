@@ -1,0 +1,97 @@
+# llm-katan simulator in echo mode with TLS proxy sidecar.
+# Deployed by entrypoint.sh when E2E_SIMULATOR_ENDPOINT is not already set
+# (Konflux/OpenShift path). The Kind CI path uses a Docker container instead.
+#
+# NOTE: These E2E tests validate payload translation (API format conversion)
+# through the gateway, NOT TLS or auth credential forwarding specifically.
+# TLS is enabled because the controller rejects plaintext with any non-empty
+# auth type (CWE-319). The TLS proxy terminates TLS using self-signed certs
+# and forwards to llm-katan's HTTP backend.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llm-katan-simulator
+  labels:
+    app: llm-katan-simulator
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: llm-katan-simulator
+  template:
+    metadata:
+      labels:
+        app: llm-katan-simulator
+    spec:
+      securityContext:
+        runAsNonRoot: true
+      containers:
+      - name: llm-katan
+        image: registry.access.redhat.com/ubi9/python-311:latest
+        command: ["bash", "-c"]
+        args:
+        - pip install -q llm-katan && llm-katan --model my-test-model --backend echo --providers openai,anthropic,vertexai,bedrock,azure_openai
+        ports:
+        - containerPort: 8000
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 100m
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 60
+          periodSeconds: 5
+      - name: tls-proxy
+        image: registry.access.redhat.com/ubi9/python-311:latest
+        command: ["python3", "/proxy/tls-proxy.py"]
+        ports:
+        - containerPort: 8443
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: 50m
+            memory: 64Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+        volumeMounts:
+        - name: tls-certs
+          mountPath: /certs
+          readOnly: true
+        - name: proxy-script
+          mountPath: /proxy
+          readOnly: true
+      volumes:
+      - name: tls-certs
+        secret:
+          secretName: e2e-simulator-tls
+      - name: proxy-script
+        configMap:
+          name: e2e-tls-proxy-script
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: llm-katan-simulator
+  labels:
+    app: llm-katan-simulator
+spec:
+  selector:
+    app: llm-katan-simulator
+  ports:
+  - name: https
+    port: 8443
+    targetPort: 8443
+    protocol: TCP
+  - name: http
+    port: 8000
+    targetPort: 8000
+    protocol: TCP

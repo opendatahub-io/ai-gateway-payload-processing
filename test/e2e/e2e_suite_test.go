@@ -1,3 +1,13 @@
+// E2E test suite for AI Gateway payload processing.
+//
+// These tests validate that API payload translation works correctly
+// through the gateway for each supported provider format. The test
+// simulator (llm-katan in echo mode) runs behind a TLS reverse proxy
+// with self-signed certificates so that ExternalProvider resources can
+// use real auth types (required by CRD validation). The tests exercise
+// payload translation, not TLS or auth credential forwarding specifically;
+// those are validated by controller unit tests (annotations_test.go,
+// reconciler_test.go).
 package e2e
 
 import (
@@ -20,10 +30,9 @@ import (
 )
 
 const (
-	defaultNs                = "bbr-e2e"
-	defaultSimulatorEndpoint = "3.147.232.199"
-	defaultGatewayName       = "e2e-gateway"
-	defaultGatewayNamespace  = "default"
+	defaultNs               = "bbr-e2e"
+	defaultGatewayName      = "e2e-gateway"
+	defaultGatewayNamespace = "default"
 )
 
 var (
@@ -48,7 +57,9 @@ var _ = ginkgo.BeforeSuite(func() {
 	gatewayNs = envOr("E2E_GATEWAY_NAMESPACE", defaultGatewayNamespace)
 	gatewayName = envOr("E2E_GATEWAY_NAME", defaultGatewayName)
 	gatewaySvcName = envOr("E2E_GATEWAY_SVC_NAME", gatewayName+"-istio")
-	simulatorEP = envOr("E2E_SIMULATOR_ENDPOINT", defaultSimulatorEndpoint)
+	simulatorEP = os.Getenv("E2E_SIMULATOR_ENDPOINT")
+	gomega.Expect(simulatorEP).NotTo(gomega.BeEmpty(),
+		"E2E_SIMULATOR_ENDPOINT must be set — run 'make test-e2e-setup' to start the local llm-katan simulator")
 	simulatorFQDN = strings.ReplaceAll(simulatorEP, ".", "-") + ".sslip.io"
 
 	config, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(
@@ -149,6 +160,9 @@ spec:
 }
 
 func cleanupInfra() {
+	if kubeClient == nil {
+		return
+	}
 	for _, p := range providers {
 		deleteProviderResources(p)
 	}
