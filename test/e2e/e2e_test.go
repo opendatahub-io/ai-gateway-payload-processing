@@ -81,17 +81,20 @@ stringData:
 `, p.Name, nsName, p.SimulatorKey))
 	}
 
-	// ExternalProvider CR - set auth.type based on provider for test setup
-	authType := "apikey"
-	if p.Provider == "vertex-openai" {
-		authType = "oauth2"
-	}
+	// NOTE: These E2E tests validate payload translation (API format conversion)
+	// through the gateway, NOT TLS or auth credential forwarding specifically.
+	// The simulator runs llm-katan behind a TLS reverse proxy with self-signed
+	// certs. TLS must be enabled because the controller rejects plaintext with
+	// any non-empty auth type (CWE-319). Auth types are set to their real
+	// provider-specific values so the CRD validates; the simulator ignores them.
 	kubectlApplyLiteral(fmt.Sprintf(`
 apiVersion: inference.opendatahub.io/v1alpha1
 kind: ExternalProvider
 metadata:
   name: %s
   namespace: %s
+  annotations:
+    inference.opendatahub.io/port: "8443"
 spec:
   provider: %s
   endpoint: %s
@@ -99,7 +102,7 @@ spec:
     type: %s
     secretRef:
       name: %s
-`, p.Name, nsName, p.Provider, simulatorFQDN, authType, p.Name))
+`, p.Name, nsName, p.Provider, simulatorFQDN, authTypeForProvider(p.Provider), p.Name))
 
 	// ExternalModel CR
 	kubectlApplyLiteral(fmt.Sprintf(`
@@ -116,6 +119,18 @@ spec:
       apiFormat: %s
       path: %s
 `, p.Name, nsName, p.Name, p.Name, apiFormatForProvider(p.Provider), defaultPathForProvider(p.Provider)))
+}
+
+// authTypeForProvider returns the CRD auth.type for a given provider.
+// The CRD validates against an enum (apikey, simple, sigv4, oauth2).
+// vertex-openai uses GCP OAuth2; all other providers use API key auth.
+func authTypeForProvider(provider string) string {
+	switch provider {
+	case "vertex-openai":
+		return "oauth2"
+	default:
+		return "apikey"
+	}
 }
 
 func apiFormatForProvider(provider string) string {

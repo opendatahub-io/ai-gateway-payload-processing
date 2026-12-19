@@ -47,9 +47,12 @@ COPY --from=builder /e2e-tests.test /e2e/e2e-tests.test
 COPY --from=builder /usr/local/bin/oc /usr/local/bin/oc
 COPY --from=builder /usr/local/bin/kubectl /usr/local/bin/kubectl
 COPY test/e2e/scripts/entrypoint.sh /e2e/entrypoint.sh
+COPY test/e2e/scripts/tls-proxy.py /e2e/manifests/tls-proxy.py
+COPY test/e2e/manifests/ /e2e/manifests/
 COPY config/crd/bases/ /e2e/crds/
 
-RUN chmod +x /e2e/entrypoint.sh /e2e/e2e-tests.test && \
+RUN microdnf install -y openssl && microdnf clean all && \
+    chmod +x /e2e/entrypoint.sh /e2e/e2e-tests.test && \
     mkdir -p /results
 
 USER 1001
