@@ -208,6 +208,14 @@ spec:
                   (dots, colons, slashes, uppercase).
                 maxLength: 253
                 type: string
+              timeout:
+                description: |-
+                  Timeout specifies the maximum duration for requests routed through this
+                  ExternalModel. The value is propagated to the HTTPRoute's timeouts.request
+                  field. Must be a valid Gateway API Duration string (e.g. "300s", "1800s",
+                  "30m"). If not specified, defaults to "300s".
+                pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                type: string
             required:
             - externalProviderRefs
             type: object

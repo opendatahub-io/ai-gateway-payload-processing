@@ -76,7 +76,10 @@ func (r *Reconciler) gatewayNamespace() string {
 	return ctrlcommon.DefaultGatewayNamespace
 }
 
-func (r *Reconciler) routeTimeout() string {
+func (r *Reconciler) routeTimeout(modelTimeout *gatewayapiv1.Duration) string {
+	if modelTimeout != nil && *modelTimeout != "" {
+		return string(*modelTimeout)
+	}
 	if r.RouteTimeout != "" {
 		return r.RouteTimeout
 	}
@@ -216,7 +219,7 @@ func (r *Reconciler) reconcileHTTPRoute(ctx context.Context, logger logr.Logger,
 		model.Namespace,
 		r.gatewayName(),
 		r.gatewayNamespace(),
-		r.routeTimeout(),
+		r.routeTimeout(model.Spec.Timeout),
 		labels,
 	)
 
