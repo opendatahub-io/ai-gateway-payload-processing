@@ -19,6 +19,7 @@ package externalprovider
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -226,11 +227,19 @@ func (r *Reconciler) reconcileResources(ctx context.Context, logger logr.Logger,
 		return fmt.Errorf("failed to apply Service: %w", err)
 	}
 
-	// 2. ServiceEntry
-	se := buildServiceEntry(endpoint, name, ns, conn.Port, conn.TLSEnabled, labels)
-	setUnstructuredOwner(provider, se)
-	if err := r.applyUnstructured(ctx, logger, se); err != nil {
-		return fmt.Errorf("failed to apply ServiceEntry: %w", err)
+	// 2. ServiceEntry registers a host Istio does not already know.
+	// A cluster-local Service is already in the registry. MESH_EXTERNAL for
+	// that host removes its cluster. Delete an IPP-managed entry left behind.
+	if isClusterLocalEndpoint(endpoint) {
+		if err := r.deleteManagedServiceEntry(ctx, logger, name, ns); err != nil {
+			return err
+		}
+	} else {
+		se := buildServiceEntry(endpoint, name, ns, conn.Port, conn.TLSEnabled, labels)
+		setUnstructuredOwner(provider, se)
+		if err := r.applyUnstructured(ctx, logger, se); err != nil {
+			return fmt.Errorf("failed to apply ServiceEntry: %w", err)
+		}
 	}
 
 	// 3. DestinationRule (TLS origination when TLS is enabled)
@@ -441,6 +450,33 @@ func buildService(endpoint, name, namespace string, port int32, labels map[strin
 			},
 		},
 	}
+}
+
+// isClusterLocalEndpoint reports whether endpoint is a Kubernetes Service
+// DNS name. Istio already discovers those Services.
+func isClusterLocalEndpoint(endpoint string) bool {
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(endpoint)), ".")
+	return strings.HasSuffix(host, ".svc") || strings.HasSuffix(host, ".svc.cluster.local")
+}
+
+func (r *Reconciler) deleteManagedServiceEntry(ctx context.Context, logger logr.Logger, name, namespace string) error {
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(schema.GroupVersionKind{Group: "networking.istio.io", Version: "v1", Kind: "ServiceEntry"})
+	if err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, obj); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("failed to get ServiceEntry %s/%s: %w", namespace, name, err)
+	}
+	if obj.GetLabels()[ctrlcommon.LabelManagedBy] != managedByValue {
+		logger.Info("ServiceEntry is not IPP-managed, leaving it in place", "name", name, "namespace", namespace)
+		return nil
+	}
+	logger.Info("Deleting ServiceEntry for in-cluster endpoint", "name", name, "namespace", namespace)
+	if err := r.Delete(ctx, obj, &client.DeleteOptions{Preconditions: transportDeletePreconditions(obj)}); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("failed to delete ServiceEntry %s/%s: %w", namespace, name, err)
+	}
+	return nil
 }
 
 func buildServiceEntry(endpoint, name, namespace string, port int32, tlsEnabled bool, labels map[string]string) *unstructured.Unstructured {
