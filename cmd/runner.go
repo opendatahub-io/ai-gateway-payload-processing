@@ -41,9 +41,7 @@ import (
 	"google.golang.org/grpc/status"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
-	ctrlbuilder "sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
@@ -95,7 +93,7 @@ var setupLog = ctrl.Log.WithName("setup")
 // — especially handlers.NewServer's signature and registerInTreePlugins, which
 // gate whether new in-tree plugins and processing phases are wired in.
 func run(ctx context.Context,
-	controllers []func(client.Client, *ctrlbuilder.Builder) error,
+	controllers []func(ctrl.Manager) error,
 	customCollectors ...prometheus.Collector,
 ) error {
 	logutil.InitSetupLogging()
@@ -162,7 +160,8 @@ func run(ctx context.Context,
 		}
 	}
 
-	mgr, err := ctrl.NewManager(cfg, ctrl.Options{Cache: cacheOptions, Metrics: metricsServerOptions})
+	// The scheme diverges intentionally from the upstream copy.
+	mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: scheme, Cache: cacheOptions, Metrics: metricsServerOptions})
 	if err != nil {
 		setupLog.Error(err, "Failed to create manager", "config", cfg)
 		return err
@@ -176,8 +175,10 @@ func run(ctx context.Context,
 		}
 	}
 
+	// Takes the manager so that controllers can use SetupWithManager.
+	// Diverges intentionally from the upstream copy.
 	for _, controllerFunc := range controllers {
-		if err := controllerFunc(mgr.GetClient(), ctrl.NewControllerManagedBy(mgr)); err != nil {
+		if err := controllerFunc(mgr); err != nil {
 			setupLog.Error(err, "Failed to register custom controller")
 			return err
 		}

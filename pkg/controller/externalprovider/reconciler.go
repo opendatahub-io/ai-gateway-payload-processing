@@ -39,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	inferencev1alpha1 "github.com/opendatahub-io/ai-gateway-payload-processing/api/inference/v1alpha1"
 	ctrlcommon "github.com/opendatahub-io/ai-gateway-payload-processing/pkg/controller/common"
@@ -386,34 +387,34 @@ func (r *Reconciler) applyUnstructured(ctx context.Context, logger logr.Logger, 
 }
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	managedByPredicate, err := predicate.LabelSelectorPredicate(metav1.LabelSelector{
-		MatchLabels: map[string]string{ctrlcommon.LabelManagedBy: managedByValue},
-	})
+	managed, err := ctrlcommon.NewManagedCache(mgr, managedByValue)
 	if err != nil {
 		return err
 	}
+	enqueueOwner := ctrlcommon.EnqueueOwner(mgr, &inferencev1alpha1.ExternalProvider{})
 
-	seObj := &unstructured.Unstructured{}
-	seObj.SetGroupVersionKind(schema.GroupVersionKind{Group: "networking.istio.io", Version: "v1", Kind: "ServiceEntry"})
-
-	drObj := &unstructured.Unstructured{}
-	drObj.SetGroupVersionKind(schema.GroupVersionKind{Group: "networking.istio.io", Version: "v1", Kind: "DestinationRule"})
-
-	ownerHandler := handler.EnqueueRequestForOwner(mgr.GetScheme(), mgr.GetRESTMapper(), &inferencev1alpha1.ExternalProvider{})
-
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr).
 		For(&inferencev1alpha1.ExternalProvider{}).
-		Owns(&corev1.Service{}, builder.WithPredicates(managedByPredicate)).
-		Watches(seObj, ownerHandler, builder.WithPredicates(managedByPredicate)).
-		Watches(drObj, ownerHandler, builder.WithPredicates(managedByPredicate)).
+		WatchesRawSource(source.Kind[client.Object](managed, &corev1.Service{}, enqueueOwner)).
 		Watches(&inferencev1alpha1.ExternalModel{},
 			handler.EnqueueRequestsFromMapFunc(r.MapModelToProviders),
 			// The status-suppression decision reads only model spec, so
 			// filter status-only updates (create, delete and spec changes
 			// still pass).
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		Named("external-provider-reconciler").
-		Complete(r)
+		Named("external-provider-controller")
+
+	for _, gvk := range istioTransportGVKs {
+		obj := &unstructured.Unstructured{}
+		obj.SetGroupVersionKind(gvk)
+		if ok, err := ctrlcommon.IsCRDAvailable(mgr, obj); err != nil {
+			return err
+		} else if ok {
+			b = b.WatchesRawSource(source.Kind[client.Object](managed, obj, enqueueOwner))
+		}
+	}
+
+	return b.Complete(r)
 }
 
 func commonLabels(providerName string) map[string]string {

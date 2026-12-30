@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -535,6 +536,35 @@ func TestReconcile_MixedReferenceLocalFailureKeepsRoute(t *testing.T) {
 	waitForModelPhase(t, "mixed-blip", ns, "Failed")
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKeyFromObject(model), &gatewayapiv1.HTTPRoute{}),
 		"a transient local failure must keep the last-known-good route")
+}
+
+func TestReconcile_RestoresHTTPRoute(t *testing.T) {
+	ns := createTestNamespace(t)
+	createExternalProvider(t, "my-openai", ns, "api.openai.com")
+	require.NoError(t, k8sClient.Create(t.Context(), newExternalModel("gpt4", ns, "my-openai", "gpt-4o")))
+	waitForModelPhase(t, "gpt4", ns, "Ready")
+
+	key := types.NamespacedName{Name: "gpt4", Namespace: ns}
+	want, got := &gatewayapiv1.HTTPRoute{}, &gatewayapiv1.HTTPRoute{}
+	require.NoError(t, k8sClient.Get(t.Context(), key, want))
+	restored := func() bool {
+		got = &gatewayapiv1.HTTPRoute{}
+		err := k8sClient.Get(t.Context(), key, got)
+		return err == nil && equality.Semantic.DeepEqual(want.Spec, got.Spec) &&
+			equality.Semantic.DeepEqual(want.OwnerReferences, got.OwnerReferences)
+	}
+
+	require.NoError(t, k8sClient.Delete(t.Context(), want.DeepCopy()))
+	require.Eventually(t, restored, 15*time.Second, 100*time.Millisecond, "not recreated after delete")
+
+	got.OwnerReferences = nil
+	require.NoError(t, k8sClient.Update(t.Context(), got))
+	require.Eventually(t, restored, 15*time.Second, 100*time.Millisecond, "owner reference not restored")
+
+	edited := gatewayapiv1.Duration("5s")
+	got.Spec.Rules[0].Timeouts.Request = &edited
+	require.NoError(t, k8sClient.Update(t.Context(), got))
+	require.Eventually(t, restored, 15*time.Second, 100*time.Millisecond, "edit not reverted")
 }
 
 func TestReconcile_MissingProvider(t *testing.T) {

@@ -26,20 +26,15 @@ import (
 	"os"
 
 	ctrl "sigs.k8s.io/controller-runtime"
-	ctrlbuilder "sigs.k8s.io/controller-runtime/pkg/builder"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func main() {
-	var controllers []func(client.Client, *ctrlbuilder.Builder) error
+	var controllers []func(ctrl.Manager) error
 	if os.Getenv("DISABLE_EXTERNAL_MODEL_CONTROLLER") != "true" {
-		controllers = []func(client.Client, *ctrlbuilder.Builder) error{
-			providerController(),
-			modelController(
-				os.Getenv("GATEWAY_NAME"),
-				os.Getenv("GATEWAY_NAMESPACE"),
-			),
-			legacyMigrationController(),
+		controllers = []func(ctrl.Manager) error{
+			setupProviderController,
+			setupModelController,
+			setupLegacyMigrationController,
 		}
 	} else {
 		ctrl.Log.WithName("setup").Info("ExternalModel/ExternalProvider controllers disabled via DISABLE_EXTERNAL_MODEL_CONTROLLER=true")

@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -214,6 +215,42 @@ func TestReconcile_CreatesResources(t *testing.T) {
 	assert.Equal(t, ctrlcommon.ConditionTypeReady, provider.Status.Conditions[0].Type)
 	assert.Equal(t, metav1.ConditionTrue, provider.Status.Conditions[0].Status)
 	assert.Equal(t, "Reconciled", provider.Status.Conditions[0].Reason)
+}
+
+func TestReconcile_RestoresResources(t *testing.T) {
+	for _, tc := range []struct {
+		gvk   schema.GroupVersionKind
+		field string
+		edit  any
+	}{
+		{corev1.SchemeGroupVersion.WithKind("Service"), "externalName", "edited.example.com"},
+		{serviceEntryGVK, "hosts", []any{"edited.example.com"}},
+		{destinationRuleGVK, "host", "edited.example.com"},
+	} {
+		t.Run(tc.gvk.Kind, func(t *testing.T) {
+			t.Parallel()
+			ns := createTestNamespace(t)
+			createSecret(t, "key", ns)
+			require.NoError(t, k8sClient.Create(t.Context(), newExternalProvider("my-openai", ns, "api.openai.com", "key")))
+			waitForPhase(t, "my-openai", ns, "Ready")
+
+			want := getUnstructured(t, tc.gvk, "my-openai", ns)
+			got := want.DeepCopy()
+			restored := func() bool {
+				err := k8sClient.Get(t.Context(), client.ObjectKeyFromObject(want), got)
+				return err == nil && equality.Semantic.DeepEqual(want.Object["spec"], got.Object["spec"]) &&
+					equality.Semantic.DeepEqual(want.GetOwnerReferences(), got.GetOwnerReferences())
+			}
+
+			require.NoError(t, k8sClient.Delete(t.Context(), want.DeepCopy()))
+			require.Eventually(t, restored, 15*time.Second, 100*time.Millisecond, "not recreated after delete")
+
+			require.NoError(t, unstructured.SetNestedField(got.Object, tc.edit, "spec", tc.field))
+			got.SetOwnerReferences(nil)
+			require.NoError(t, k8sClient.Update(t.Context(), got))
+			require.Eventually(t, restored, 15*time.Second, 100*time.Millisecond, "edit not reverted")
+		})
+	}
 }
 
 func TestReconcile_UpdateEndpoint(t *testing.T) {

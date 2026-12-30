@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 	gatewayapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	inferencev1alpha1 "github.com/opendatahub-io/ai-gateway-payload-processing/api/inference/v1alpha1"
@@ -315,13 +316,25 @@ func (r *Reconciler) MapProviderToModels(ctx context.Context, obj client.Object)
 }
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	managed, err := ctrlcommon.NewManagedCache(mgr, managedByValue)
+	if err != nil {
+		return err
+	}
+	enqueueOwner := ctrlcommon.EnqueueOwner(mgr, &inferencev1alpha1.ExternalModel{})
+
+	b := ctrl.NewControllerManagedBy(mgr).
 		For(&inferencev1alpha1.ExternalModel{}).
-		Owns(&gatewayapiv1.HTTPRoute{}).
 		Watches(&inferencev1alpha1.ExternalProvider{},
 			handler.EnqueueRequestsFromMapFunc(r.MapProviderToModels)).
-		Named("external-model-reconciler").
-		Complete(r)
+		Named("external-model-controller")
+
+	if ok, err := ctrlcommon.IsCRDAvailable(mgr, &gatewayapiv1.HTTPRoute{}); err != nil {
+		return err
+	} else if ok {
+		b = b.WatchesRawSource(source.Kind[client.Object](managed, &gatewayapiv1.HTTPRoute{}, enqueueOwner))
+	}
+
+	return b.Complete(r)
 }
 
 func commonLabels(modelName string) map[string]string {
