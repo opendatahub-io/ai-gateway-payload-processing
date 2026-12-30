@@ -1,0 +1,74 @@
+# llm-katan simulator in echo mode with native TLS.
+# Deployed by entrypoint.sh when E2E_SIMULATOR_ENDPOINT is not already set
+# (Konflux/OpenShift path). The Kind CI path uses a Docker container instead.
+#
+# NOTE: These E2E tests validate payload translation (API format conversion)
+# through the gateway, NOT TLS or auth credential forwarding specifically.
+# TLS is enabled because the controller rejects plaintext with any non-empty
+# auth type (CWE-319). llm-katan serves HTTPS directly on port 8000 using
+# --tls-cert and --tls-key.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llm-katan-simulator
+  labels:
+    app: llm-katan-simulator
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: llm-katan-simulator
+  template:
+    metadata:
+      labels:
+        app: llm-katan-simulator
+    spec:
+      securityContext:
+        runAsNonRoot: true
+      containers:
+      - name: llm-katan
+        image: registry.access.redhat.com/ubi9/python-314:latest
+        command: ["bash", "-c"]
+        args:
+        - pip install -q llm-katan && llm-katan --model my-test-model --backend echo --providers openai,anthropic,vertexai,bedrock,azure_openai --tls-cert /certs/tls.crt --tls-key /certs/tls.key
+        ports:
+        - containerPort: 8000
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 100m
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+            scheme: HTTPS
+          initialDelaySeconds: 60
+          periodSeconds: 5
+        volumeMounts:
+        - name: tls-certs
+          mountPath: /certs
+          readOnly: true
+      volumes:
+      - name: tls-certs
+        secret:
+          secretName: e2e-simulator-tls
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: llm-katan-simulator
+  labels:
+    app: llm-katan-simulator
+spec:
+  selector:
+    app: llm-katan-simulator
+  ports:
+  - name: https
+    port: 8000
+    targetPort: 8000
+    protocol: TCP
