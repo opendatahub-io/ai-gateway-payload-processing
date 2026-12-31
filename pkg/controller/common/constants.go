@@ -24,5 +24,5 @@ const (
 
 	DefaultGatewayName      = "maas-default-gateway"
 	DefaultGatewayNamespace = "openshift-ingress"
-	DefaultRouteTimeout     = "300s"
+	DefaultRouteTimeout     = "1800s"
 )

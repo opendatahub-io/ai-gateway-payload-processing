@@ -697,7 +697,7 @@ func TestBuildHTTPRoute_CustomPort(t *testing.T) {
 		providerName: "my-vllm", providerEndpoint: "vllm.internal.svc", targetModel: "my-model", port: 8080,
 	}}
 	hr := buildHTTPRoute(refs, "model1", "model1", "models",
-		"default-gateway", "openshift-ingress", "300s", commonLabels("model1"))
+		"default-gateway", "openshift-ingress", "1800s", commonLabels("model1"))
 
 	require.Len(t, hr.Spec.Rules, 4)
 	// Per-provider rule
@@ -720,7 +720,7 @@ func TestBuildHTTPRoute_SingleProvider(t *testing.T) {
 		providerName: "my-openai", providerEndpoint: "api.openai.com", targetModel: "gpt-4o", port: 443,
 	}}
 	hr := buildHTTPRoute(refs, "gpt4", "gpt4", "models",
-		"default-gateway", "openshift-ingress", "300s", commonLabels("gpt4"))
+		"default-gateway", "openshift-ingress", "1800s", commonLabels("gpt4"))
 
 	assert.Equal(t, "gpt4", hr.Name)
 	assert.Equal(t, "models", hr.Namespace)
@@ -748,7 +748,7 @@ func TestBuildHTTPRoute_MultiProvider(t *testing.T) {
 		{providerName: "sim-vertex", providerEndpoint: "sim.example.com", targetModel: "claude-opus-4-8", port: 443},
 	}
 	hr := buildHTTPRoute(refs, "claude", "claude", "models",
-		"my-gateway", "gateway-ns", "300s", commonLabels("claude"))
+		"my-gateway", "gateway-ns", "1800s", commonLabels("claude"))
 
 	// 6 rules: 2 per-provider x 2 + 2 fallback
 	require.Len(t, hr.Spec.Rules, 6)
@@ -771,7 +771,7 @@ func TestBuildHTTPRoute_ClientModelName(t *testing.T) {
 		providerName: "my-openai", providerEndpoint: "api.openai.com", targetModel: "gpt-4o", port: 443,
 	}}
 	hr := buildHTTPRoute(refs, "gpt4", "openai/gpt-4o", "models",
-		"default-gateway", "openshift-ingress", "300s", commonLabels("gpt4"))
+		"default-gateway", "openshift-ingress", "1800s", commonLabels("gpt4"))
 
 	// Route identity and per-model path prefix stay on the CR name.
 	assert.Equal(t, "gpt4", hr.Name)
