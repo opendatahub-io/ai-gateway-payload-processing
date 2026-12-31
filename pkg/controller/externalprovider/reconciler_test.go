@@ -578,6 +578,33 @@ func TestBuildService(t *testing.T) {
 	}
 }
 
+func TestIsClusterLocalEndpoint(t *testing.T) {
+	assert.True(t, isClusterLocalEndpoint("vllm-sim.models-as-a-service.svc.cluster.local"))
+	assert.True(t, isClusterLocalEndpoint("vllm-sim.models-as-a-service.svc"))
+	assert.False(t, isClusterLocalEndpoint("api.openai.com"))
+	assert.False(t, isClusterLocalEndpoint("vllm.internal"))
+}
+
+func TestReconcile_ClusterLocalSkipsServiceEntry(t *testing.T) {
+	ns := createTestNamespace(t)
+	createSecret(t, "sim-key", ns)
+	endpoint := "vllm-sim." + ns + ".svc.cluster.local"
+	provider := newExternalProvider("sim-model", ns, endpoint, "sim-key")
+	require.NoError(t, k8sClient.Create(ctx, provider))
+	waitForPhase(t, "sim-model", ns, "Ready")
+
+	require.Eventually(t, func() bool {
+		se := &unstructured.Unstructured{}
+		se.SetGroupVersionKind(serviceEntryGVK)
+		err := k8sClient.Get(ctx, types.NamespacedName{Name: "sim-model", Namespace: ns}, se)
+		return apierrors.IsNotFound(err)
+	}, 10*time.Second, 100*time.Millisecond)
+
+	svc := &corev1.Service{}
+	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: "sim-model", Namespace: ns}, svc))
+	assert.Equal(t, endpoint, svc.Spec.ExternalName)
+}
+
 func TestBuildServiceEntry(t *testing.T) {
 	se := buildServiceEntry("api.openai.com", "my-openai", "models", 443, true, commonLabels("my-openai"))
 
@@ -805,7 +832,7 @@ func TestReconcile_CustomPort(t *testing.T) {
 	ns := createTestNamespace(t)
 	createSecret(t, "vllm-key", ns)
 
-	provider := newExternalProvider("my-vllm", ns, "vllm.internal.svc", "vllm-key")
+	provider := newExternalProvider("my-vllm", ns, "vllm.internal.example", "vllm-key")
 	provider.Spec.Auth.Type = "apikey" // valid CRD enum value
 	provider.Annotations = map[string]string{
 		ctrlcommon.AnnotationPort: "8080",
@@ -819,7 +846,7 @@ func TestReconcile_CustomPort(t *testing.T) {
 	svc := &corev1.Service{}
 	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: "my-vllm", Namespace: ns}, svc))
 	assert.Equal(t, corev1.ServiceTypeExternalName, svc.Spec.Type)
-	assert.Equal(t, "vllm.internal.svc", svc.Spec.ExternalName)
+	assert.Equal(t, "vllm.internal.example", svc.Spec.ExternalName)
 	assert.Equal(t, int32(8080), svc.Spec.Ports[0].Port)
 
 	// Verify ServiceEntry uses HTTPS protocol with custom port
