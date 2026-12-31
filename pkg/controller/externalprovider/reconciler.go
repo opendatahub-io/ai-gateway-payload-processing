@@ -47,6 +47,7 @@ import (
 const (
 	labelExternalProvider = "inference.opendatahub.io/external-provider"
 	managedByValue        = "ipp-external-provider-reconciler"
+	managedAnnotation     = "opendatahub.io/managed"
 
 	// aigcExternalProviderFinalizer is added by the AI Gateway Controller
 	// (AIGC) to every ExternalProvider in a namespace it serves — before its
@@ -93,11 +94,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, nil
 	}
 
-	// AIGC claims this provider: defer entirely. Remove
-	// the transport IPP created for it and write no status, so the two
-	// controllers never fight over the object. When the namespace selects
-	// IPP again, AIGC releases the finalizer and the provider watch
-	// resumes full reconciliation.
+	// AIGC claims this provider. Remove IPP-managed transport and leave
+	// status to AIGC. When the namespace selects IPP again, AIGC releases
+	// the finalizer and the provider watch resumes reconciliation.
 	if controllerutil.ContainsFinalizer(provider, aigcExternalProviderFinalizer) {
 		if err := r.cleanupTransport(ctx, logger, provider); err != nil {
 			return ctrl.Result{}, err
@@ -261,10 +260,8 @@ func transportDeletePreconditions(obj client.Object) *metav1.Preconditions {
 	return &metav1.Preconditions{UID: &uid, ResourceVersion: &rv}
 }
 
-// cleanupTransport removes the Istio networking resources IPP created for
-// the provider. Objects IPP does not manage (no managed-by label) are left
-// alone, so a same-named object owned by another controller is never
-// collected by this handoff.
+// cleanupTransport removes IPP-managed networking resources for the provider.
+// It keeps foreign resources and DestinationRules administrators have opted out.
 func (r *Reconciler) cleanupTransport(ctx context.Context, logger logr.Logger, provider *inferencev1alpha1.ExternalProvider) error {
 	name := provider.Name
 	ns := provider.Namespace
@@ -285,7 +282,7 @@ func (r *Reconciler) cleanupTransport(ctx context.Context, logger logr.Logger, p
 		obj := &unstructured.Unstructured{}
 		obj.SetGroupVersionKind(gvk)
 		if err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, obj); err == nil {
-			if obj.GetLabels()[ctrlcommon.LabelManagedBy] == managedByValue {
+			if obj.GetLabels()[ctrlcommon.LabelManagedBy] == managedByValue && !isAdministratorManagedDestinationRule(obj) {
 				logger.Info("Removing IPP transport for provider claimed by AIGC", "kind", gvk.Kind, "name", name, "namespace", ns)
 				if err := r.Delete(ctx, obj, &client.DeleteOptions{Preconditions: transportDeletePreconditions(obj)}); err != nil && !apierrors.IsNotFound(err) {
 					return fmt.Errorf("failed to delete %s %s/%s: %w", gvk.Kind, ns, name, err)
@@ -364,6 +361,10 @@ func (r *Reconciler) applyService(ctx context.Context, logger logr.Logger, desir
 	return nil
 }
 
+func isAdministratorManagedDestinationRule(obj *unstructured.Unstructured) bool {
+	return obj.GetKind() == "DestinationRule" && obj.GetAnnotations()[managedAnnotation] == "false"
+}
+
 func (r *Reconciler) applyUnstructured(ctx context.Context, logger logr.Logger, desired *unstructured.Unstructured) error {
 	existing := &unstructured.Unstructured{}
 	existing.SetGroupVersionKind(desired.GroupVersionKind())
@@ -374,6 +375,10 @@ func (r *Reconciler) applyUnstructured(ctx context.Context, logger logr.Logger, 
 	}
 	if err != nil {
 		return err
+	}
+	if isAdministratorManagedDestinationRule(existing) {
+		logger.V(2).Info("Skipping administrator-managed DestinationRule", "name", desired.GetName())
+		return nil
 	}
 	if equality.Semantic.DeepEqual(existing.Object["spec"], desired.Object["spec"]) &&
 		equality.Semantic.DeepEqual(existing.GetLabels(), desired.GetLabels()) &&
