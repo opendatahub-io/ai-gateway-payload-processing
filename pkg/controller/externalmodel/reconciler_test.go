@@ -706,6 +706,77 @@ func TestBuildHTTPRoute_CustomPort(t *testing.T) {
 	assert.Equal(t, gatewayapiv1.PortNumber(8080), *hr.Spec.Rules[2].BackendRefs[0].Port)
 }
 
+func TestBuildHTTPRoute_CustomTimeout(t *testing.T) {
+	refs := []resolvedRef{{
+		providerName: "my-openai", providerEndpoint: "api.openai.com", targetModel: "gpt-4o", port: 443,
+	}}
+	hr := buildHTTPRoute(refs, "gpt4", "gpt4", "models",
+		"default-gateway", "openshift-ingress", "1800s", commonLabels("gpt4"))
+
+	require.Len(t, hr.Spec.Rules, 4)
+	expectedTimeout := gatewayapiv1.Duration("1800s")
+	for i, rule := range hr.Spec.Rules {
+		require.NotNil(t, rule.Timeouts, "rule %d", i)
+		assert.Equal(t, &expectedTimeout, rule.Timeouts.Request, "rule %d timeout", i)
+	}
+}
+
+func TestBuildHTTPRoute_DefaultTimeout(t *testing.T) {
+	refs := []resolvedRef{{
+		providerName: "my-openai", providerEndpoint: "api.openai.com", targetModel: "gpt-4o", port: 443,
+	}}
+	hr := buildHTTPRoute(refs, "gpt4", "gpt4", "models",
+		"default-gateway", "openshift-ingress", "300s", commonLabels("gpt4"))
+
+	require.Len(t, hr.Spec.Rules, 4)
+	expectedTimeout := gatewayapiv1.Duration("300s")
+	for i, rule := range hr.Spec.Rules {
+		require.NotNil(t, rule.Timeouts, "rule %d", i)
+		assert.Equal(t, &expectedTimeout, rule.Timeouts.Request, "rule %d timeout", i)
+	}
+}
+
+func TestReconcile_CustomTimeout(t *testing.T) {
+	ns := createTestNamespace(t)
+	createExternalProvider(t, "my-openai", ns, "api.openai.com")
+
+	model := newExternalModel("custom-timeout", ns, "my-openai", "gpt-4o")
+	timeout := gatewayapiv1.Duration("1800s")
+	model.Spec.Timeout = &timeout
+	require.NoError(t, k8sClient.Create(ctx, model))
+
+	waitForModelPhase(t, "custom-timeout", ns, "Ready")
+
+	hr := &gatewayapiv1.HTTPRoute{}
+	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: "custom-timeout", Namespace: ns}, hr))
+
+	expectedTimeout := gatewayapiv1.Duration("1800s")
+	for i, rule := range hr.Spec.Rules {
+		require.NotNil(t, rule.Timeouts, "rule %d", i)
+		assert.Equal(t, &expectedTimeout, rule.Timeouts.Request, "rule %d timeout", i)
+	}
+}
+
+func TestReconcile_DefaultTimeout(t *testing.T) {
+	ns := createTestNamespace(t)
+	createExternalProvider(t, "my-openai", ns, "api.openai.com")
+
+	model := newExternalModel("default-timeout", ns, "my-openai", "gpt-4o")
+	// No timeout set — should use default
+	require.NoError(t, k8sClient.Create(ctx, model))
+
+	waitForModelPhase(t, "default-timeout", ns, "Ready")
+
+	hr := &gatewayapiv1.HTTPRoute{}
+	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: "default-timeout", Namespace: ns}, hr))
+
+	expectedTimeout := gatewayapiv1.Duration("300s")
+	for i, rule := range hr.Spec.Rules {
+		require.NotNil(t, rule.Timeouts, "rule %d", i)
+		assert.Equal(t, &expectedTimeout, rule.Timeouts.Request, "rule %d timeout", i)
+	}
+}
+
 // --- resource builder tests (folded from resources_test.go) ---
 
 func TestCommonLabels(t *testing.T) {

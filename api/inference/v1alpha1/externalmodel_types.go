@@ -18,6 +18,7 @@ package v1alpha1
 
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	gatewayapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
 // +kubebuilder:object:root=true
@@ -54,6 +55,13 @@ type ExternalModelSpec struct {
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=64
 	ExternalProviderRefs []ExternalProviderRef `json:"externalProviderRefs"`
+
+	// Timeout specifies the maximum duration for requests routed through this
+	// ExternalModel. The value is propagated to the HTTPRoute's timeouts.request
+	// field. Must be a valid Gateway API Duration string (e.g. "300s", "1800s",
+	// "30m"). If not specified, defaults to "300s".
+	// +optional
+	Timeout *gatewayapiv1.Duration `json:"timeout,omitempty"`
 
 	// GatewayRefs explicitly selects the Praxis gateways that serve this model.
 	// Omission retains tenant-local resolution; it does not select a global gateway.
